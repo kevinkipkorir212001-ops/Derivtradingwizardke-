@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Semi-AI Deriv Matches Bot</title>
+<script src="https://cdn.jsdelivr.net/npm/@deriv/deriv-api/dist/DerivAPIBasic.js"></script>
+<style>
+body { font-family: Arial; background:#0f172a; color:white; text-align:center; }
+input, button, select { padding:6px; margin:4px; border-radius:5px; border:none; }
+.box { background:#1e293b; padding:15px; margin:10px; border-radius:10px; }
+.green{color:#00ff99;} .red{color:#ff4d4d;}
+</style>
+</head>
+<body>
+
+<h2>🧠 Semi-AI Matches Bot</h2>
+
+<div class="box">
+<input type="text" id="token" placeholder="API Token"><br>
+<input type="number" id="stake" placeholder="Base Stake" step="0.01"><br>
+<input type="number" id="manualDigit" placeholder="Manual Digit (0-9)" min="0" max="9"><br>
+
+<label><input type="checkbox" id="aiMode"> Enable AI Mode</label><br>
+
+<select id="aiStrategy">
+<option value="hot">Trade HOT Digit</option>
+<option value="cold">Trade COLD Digit</option>
+</select><br>
+
+<input type="number" id="multiplier" value="1.5" step="0.1">
+<input type="number" id="maxSteps" placeholder="Max Martingale Steps" value="3"><br>
+
+<input type="number" id="stoploss" placeholder="Stop Loss">
+<input type="number" id="takeprofit" placeholder="Take Profit"><br>
+
+<button onclick="startBot()">Start</button>
+<button onclick="stopBot()">Stop</button>
+</div>
+
+<div class="box">
+<h3>AI Suggested Digit: <span id="aiDigit">-</span></h3>
+<h3>Last Digit: <span id="lastDigit">-</span></h3>
+<h3>Profit: $<span id="profit">0</span></h3>
+<h3>Martingale Step: <span id="step">0</span></h3>
+<h3 id="status">Stopped</h3>
+</div>
+
+<script>
+let api, connection;
+let running=false;
+let ticks=[];
+let totalProfit=0;
+let currentStake, baseStake;
+let step=0;
+
+async function startBot(){
+const token=document.getElementById("token").value;
+baseStake=parseFloat(document.getElementById("stake").value);
+currentStake=baseStake;
+
+connection=new WebSocket("wss://ws.derivws.com/websockets/v3?app_id=1089");
+api=new DerivAPIBasic({connection});
+await api.authorize(token);
+
+running=true;
+totalProfit=0;
+step=0;
+
+streamTicks();
+trade();
+}
+
+function stopBot(){
+running=false;
+document.getElementById("status").innerText="Stopped";
+}
+
+function streamTicks(){
+api.subscribe({ticks:"R_100"}).subscribe(data=>{
+let digit=data.tick.quote.toString().slice(-1);
+document.getElementById("lastDigit").innerText=digit;
+
+ticks.push(parseInt(digit));
+if(ticks.length>50) ticks.shift();
+
+analyzeDigits();
+});
+}
+
+function analyzeDigits(){
+let count=Array(10).fill(0);
+ticks.forEach(d=>count[d]++);
+
+let hot=count.indexOf(Math.max(...count));
+let cold=count.indexOf(Math.min(...count));
+
+let strategy=document.getElementById("aiStrategy").value;
+let suggested=strategy==="hot"?hot:cold;
+
+document.getElementById("aiDigit").innerText=suggested;
+}
+
+function getTradeDigit(){
+if(document.getElementById("aiMode").checked){
+return parseInt(document.getElementById("aiDigit").innerText);
+}
+return parseInt(document.getElementById("manualDigit").value);
+}
+
+async function trade(){
+if(!running) return;
+
+let digit=getTradeDigit();
+let multiplier=parseFloat(document.getElementById("multiplier").value);
+let maxSteps=parseInt(document.getElementById("maxSteps").value);
+let stopLoss=parseFloat(document.getElementById("stoploss").value);
+let takeProfit=parseFloat(document.getElementById("takeprofit").value);
+
+const proposal=await api.proposal({
+proposal:1,
+amount:currentStake,
+basis:"stake",
+contract_type:"DIGITMATCH",
+currency:"USD",
+duration:1,
+duration_unit:"t",
+symbol:"R_100",
+barrier:digit
+});
+
+const buy=await api.buy({buy:proposal.proposal.id, price:currentStake});
+
+api.proposalOpenContract({contract_id:buy.buy.contract_id})
+.subscribe(data=>{
+if(data.proposal_open_contract.is_sold){
+
+let profit=data.proposal_open_contract.profit;
+totalProfit+=profit;
+document.getElementById("profit").innerText=totalProfit.toFixed(2);
+
+if(profit>0){
+currentStake=baseStake;
+step=0;
+document.getElementById("status").innerHTML="<span class='green'>Won</span>";
+}else{
+step++;
+if(step<=maxSteps){
+currentStake*=multiplier;
+}else{
+stopBot();
+return;
+}
+document.getElementById("status").innerHTML="<span class='red'>Lost</span>";
+}
+
+document.getElementById("step").innerText=step;
+
+if(totalProfit<=-stopLoss || totalProfit>=takeProfit){
+stopBot();
+return;
+}
+
+if(running) trade();
+}
+});
+}
+</script>
+
+</body>
+</html>
